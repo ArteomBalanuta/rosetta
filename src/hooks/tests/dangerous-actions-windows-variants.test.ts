@@ -118,4 +118,26 @@ describe('dangerous-actions: Windows path variants', () => {
   ] as const)('POSIX %s → %s (unchanged)', (p, id) => {
     expect(ruleId(p)).toBe(id);
   });
+
+  // A drive-relative Windows path keeps its drive prefix; only the rest of that segment is cleaned.
+  test.each([
+    [String.raw`k:.ssh\id_rsa`,                   'ssh-private-key'],
+    [String.raw`k:.ssh\ID_RSA::$DATA`,            'ssh-private-key'],
+    [String.raw`k:.ssh\id_rsa.`,                  'ssh-private-key'],
+    [String.raw`k:.ssh\id_rsa:stream`,            'ssh-private-key'],
+  ])('drive-relative path keeps its drive prefix: %s → %s', (p, id) => {
+    expect(ruleId(p)).toBe(id);
+  });
+
+  // A colon-named file in a POSIX path is a legal file name, not an alternate data stream, even
+  // when the first segment looks like a drive (`k:`). Results match origin/main.
+  test.each([
+    ['k:dir/id_rsa:bak',                          null],
+    ['k:.ssh/id_rsa:bak',                         null],
+    ['k:.ssh/ID_RSA',                             null],
+    ['a:b/credentials:old',                       null],
+    ['k:.ssh/id_rsa',                             'ssh-private-key'],
+  ] as const)('POSIX drive-looking path %s → %s (unchanged)', (p, id) => {
+    expect(ruleId(p)).toBe(id);
+  });
 });

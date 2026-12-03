@@ -118,8 +118,8 @@ function stripTrailingDotsAndSpaces(segment: string): string {
   return stripped === '' ? segment : stripped;
 }
 
-/** A bare drive letter segment (`C:`), which is kept as is. */
-const DRIVE_SEGMENT_RE = /^[A-Za-z]:$/;
+/** A drive letter and its colon at the start of a path (`C:`, `k:`). */
+const DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
 /**
  * NTFS alternate data streams: `id_rsa::$DATA` and `id_rsa:stream` name the same file as
@@ -130,10 +130,17 @@ function stripAlternateDataStream(segment: string): string {
   return colon === -1 ? segment : segment.slice(0, colon);
 }
 
+/** Cleans one path segment: alternate data stream suffix, then trailing dots and spaces. */
+function cleanSegment(segment: string): string {
+  return stripTrailingDotsAndSpaces(stripAlternateDataStream(segment));
+}
+
 /**
  * Brings a Windows-style path into the form the DANGEROUS_PATHS rules expect: `/` separators,
  * no trailing separator, no alternate data stream suffix, no trailing dots or spaces on any
- * segment, and lowercase (NTFS is case-insensitive). A drive letter is kept as the first segment.
+ * segment, and lowercase (NTFS is case-insensitive). A drive prefix on the first segment is kept
+ * intact and only the text after it is cleaned, so `k:.aws` stays `k:.aws` and the colon is not
+ * taken for an alternate data stream.
  */
 function canonicalizeWindowsPath(filePath: string): string {
   return filePath
@@ -141,8 +148,11 @@ function canonicalizeWindowsPath(filePath: string): string {
     .replace(/\/+$/, '')
     .split('/')
     .map((segment, index) => {
-      if (index === 0 && DRIVE_SEGMENT_RE.test(segment)) return segment;
-      return stripTrailingDotsAndSpaces(stripAlternateDataStream(segment));
+      if (index === 0) {
+        const drive = DRIVE_PREFIX_RE.exec(segment);
+        if (drive) return drive[0] + cleanSegment(segment.slice(drive[0].length));
+      }
+      return cleanSegment(segment);
     })
     .join('/')
     .toLowerCase();
@@ -180,16 +190,27 @@ function matchShortNameCandidates(canonicalPath: string): DangerPattern | null {
 }
 
 /**
+ * True for a Windows-style path: an absolute drive path (`C:\…` or `C:/…`), a drive-relative path
+ * that uses a backslash (`C:.ssh\id_rsa`), or a UNC path (`\\host\share\…`). A drive-looking prefix
+ * on a path written only with forward slashes (`k:dir/id_rsa:bak`) is indistinguishable from a
+ * POSIX name that contains a colon, so that path is matched as POSIX.
+ */
+function isWindowsStyle(filePath: string): boolean {
+  if (filePath.startsWith('\\\\')) return true;
+  if (!DRIVE_PREFIX_RE.test(filePath)) return false;
+  return /^[A-Za-z]:[\\/]/.test(filePath) || filePath.includes('\\');
+}
+
+/**
  * DANGEROUS_PATHS patterns are written with `/` separators. Windows paths
  * (`C:\Users\u\.ssh\id_rsa`, or mixed `C:/Users\u/.ssh\id_rsa`, or UNC `\\host\share\...`)
  * are canonicalised once here (separators, trailing dots and spaces, case) and then tested, and
  * their 8.3 short names are expanded to candidate long names. A backslash is a legal character
- * in a POSIX file name, so only paths that are Windows-style (drive letter or UNC prefix) get
- * any of this; every POSIX path is matched exactly as written.
+ * in a POSIX file name, so only Windows-style paths (see `isWindowsStyle`) get any of this; every
+ * POSIX path is matched exactly as written.
  */
 function matchDangerousPath(filePath: string): DangerPattern | null {
-  const isWindowsStyle = /^[A-Za-z]:/.test(filePath) || filePath.startsWith('\\\\');
-  if (!isWindowsStyle) return matchNormalizedPath(filePath.replace(/\/+$/, ''));
+  if (!isWindowsStyle(filePath)) return matchNormalizedPath(filePath.replace(/\/+$/, ''));
   const canonical = canonicalizeWindowsPath(filePath);
   return matchNormalizedPath(canonical) ?? matchShortNameCandidates(canonical);
 }
